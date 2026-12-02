@@ -10,6 +10,8 @@ go install github.com/mtibben/duh@latest
 
 Run `duh` to scan the current directory, or pass a path such as `duh ~/Downloads`.
 
+Run `duh -i ~/Downloads` to browse the histogram after the scan finishes. Use ↑ and ↓ to select a row, Enter to expand or collapse a directory, ← to collapse or move to its parent, and `q` to quit.
+
 ## Example
 
 ```
@@ -35,6 +37,5 @@ golangci-lint run
 
 ## TODO
 
- - interactive expandable tree
  - colour
  - globbing
