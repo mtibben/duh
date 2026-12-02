@@ -1,12 +1,15 @@
 package main
 
 import (
+	"cmp"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,168 +18,130 @@ import (
 	terminal "github.com/wayneashleyberry/terminal-dimensions"
 )
 
-type Node struct {
-	name     string
-	size     int64
-	children nodemap
+const (
+	ansiClearLine = "\033[2K"
+	ansiCursorUp  = "\033[%dA"
+	barWidth      = 20
+)
+
+type entry struct {
+	name string
+	size int64
 }
 
-func NewNode(name string) *Node {
-	return &Node{
-		name:     name,
-		children: nodemap{},
+type histogram struct {
+	sizes map[string]int64
+	size  int64
+	files int
+	lines int
+}
+
+func sizeBar(size, largest int64) string {
+	if largest == 0 {
+		return ""
 	}
+	width := math.Ceil(float64(size) / float64(largest) * barWidth)
+	return strings.Repeat("#", int(width))
 }
 
-type nodes []*Node
+func (h *histogram) print() {
+	entries := make([]entry, 0, len(h.sizes))
+	var largest int64
+	for name, size := range h.sizes {
+		entries = append(entries, entry{name: name, size: size})
+		largest = max(largest, size)
+	}
+	slices.SortFunc(entries, func(a, b entry) int {
+		if order := cmp.Compare(a.size, b.size); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.name, b.name)
+	})
 
-func (s nodes) Len() int      { return len(s) }
-func (s nodes) Swap(i, j int) { s[i], s[j] = s[j], s[i] }
-
-type BySize struct{ nodes }
-
-func (s BySize) Less(i, j int) bool { return s.nodes[i].size < s.nodes[j].size }
-
-type nodemap map[string]*Node
-
-func (mp nodemap) slice() nodes {
-	nodeslice := nodes{}
-	for _, n := range mp {
-		nodeslice = append(nodeslice, n)
+	if height, err := terminal.Height(); err == nil && height > 0 {
+		visible := max(0, int(height)-3)
+		entries = entries[max(0, len(entries)-visible):]
 	}
 
-	return nodeslice
-}
-
-var rootnode *Node
-var lines int
-var files int
-
-func strhashsForPct(a, b int64) string {
-	t := math.Ceil((float64(a) / float64(b)) * 20)
-	return strings.Repeat("#", int(t))
-}
-
-const ansiClearLine = "\033[2K"
-const ansiCursorUp = "\033[%dA"
-
-func clearOutput(l int) {
-	fmt.Printf(ansiCursorUp, lines)
-	lines = 0
-}
-
-func printNode(node *Node, tot int64) {
-	fmt.Printf("%s%21s %8s   %s\n", ansiClearLine, strhashsForPct(node.size, tot), bytefmt.ByteSize(uint64(node.size)), node.name)
-	lines++
-}
-
-func printTotals() {
-	fmt.Printf("%s%21s %8s   (%d files)\n", ansiClearLine, "TOTAL:", bytefmt.ByteSize(uint64(rootnode.size)), files)
-	lines++
-}
-
-func printHistogram(node *Node) {
-	nodeSlice := node.children.slice()
-	sort.Sort(BySize{nodeSlice})
-	largestSize := nodeSlice[len(nodeSlice)-1].size
-
-	termHeight, _ := terminal.Height()
-
-	startNode := len(nodeSlice) - int(termHeight) + 3
-	if startNode <= 0 || termHeight <= 0 {
-		startNode = 0
+	if h.lines > 0 {
+		fmt.Printf(ansiCursorUp, h.lines)
 	}
-	totalLines := len(nodeSlice) - startNode
-
-	clearOutput(totalLines)
-
-	for _, n := range nodeSlice[startNode:] {
-		printNode(n, largestSize)
+	for _, e := range entries {
+		fmt.Printf("%s%21s %8s   %s\n", ansiClearLine, sizeBar(e.size, largest), bytefmt.ByteSize(uint64(e.size)), e.name)
 	}
-	printTotals()
+	fmt.Printf("%s%21s %8s   (%d files)\n", ansiClearLine, "TOTAL:", bytefmt.ByteSize(uint64(h.size)), h.files)
+	h.lines = len(entries) + 1
 }
 
-func addFile(path string) {
-	fi, err := os.Lstat(path)
+func (h *histogram) addFile(root, path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // The file disappeared after the directory was read.
+	}
 	if err != nil {
-		return
+		return err
 	}
-	filesize := fi.Size()
-
-	files++
-
-	relpath, _ := filepath.Rel(rootnode.name, path)
-	pathparts := strings.Split(relpath, string(filepath.Separator))
-
-	curnode := rootnode
-	curnode.size += filesize
-	for _, part := range pathparts {
-		childnode, exists := curnode.children[part]
-		if !exists {
-			childnode = NewNode(part)
-			curnode.children[part] = childnode
-		}
-		curnode = childnode
-		curnode.size += filesize
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return err
 	}
+	name, _, _ := strings.Cut(rel, string(filepath.Separator))
+	h.sizes[name] += info.Size()
+	h.size += info.Size()
+	h.files++
+	return nil
 }
 
-func isDir(dir string) bool {
-	fi, _ := os.Stat(dir)
-	return fi.IsDir()
-}
+func scan(root string) error {
+	h := histogram{sizes: make(map[string]int64)}
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
 
-func walkPathAndPrintResults(rootpath string) {
-	doneChan := make(chan bool)
-
-	rootnode = NewNode(rootpath)
-
-	go func() {
-		godirwalk.Walk(rootpath, &godirwalk.Options{
-			Unsorted: true,
-			Callback: func(path string, de *godirwalk.Dirent) error {
-				if de.ModeType().IsRegular() {
-					addFile(path)
+	err := godirwalk.Walk(root, &godirwalk.Options{
+		Unsorted: true,
+		Callback: func(path string, de *godirwalk.Dirent) error {
+			if de.ModeType().IsRegular() {
+				if err := h.addFile(root, path); err != nil {
+					return err
 				}
-				return nil
-			},
-		})
-		doneChan <- true
-	}()
-
-	ticker := time.NewTicker(time.Millisecond * 500)
-	go func() {
-		for _ = range ticker.C {
-			printHistogram(rootnode)
-		}
-	}()
-
-	for {
-		select {
-		case <-doneChan:
-			ticker.Stop()
-			printHistogram(rootnode)
-			return
-		}
+			}
+			select {
+			case <-ticker.C:
+				h.print()
+			default:
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("scan %q: %w", root, err)
 	}
+	h.print()
+	return nil
 }
 
-func parseArgsForRootPath() string {
-	flag.Parse()
-
-	rootpath := flag.Arg(0)
-	if rootpath == "" {
-		rootpath, _ = os.Getwd()
+func run(path string) error {
+	if path == "" {
+		path = "."
 	}
-	rootpath, _ = filepath.Abs(rootpath)
-	if !isDir(rootpath) {
-		fmt.Printf("%s is not a directory", rootpath)
-		os.Exit(1)
+	root, err := filepath.Abs(path)
+	if err != nil {
+		return err
 	}
-
-	return rootpath
+	info, err := os.Stat(root)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%q is not a directory", root)
+	}
+	return scan(root)
 }
 
 func main() {
-	walkPathAndPrintResults(parseArgsForRootPath())
+	flag.Parse()
+	if err := run(flag.Arg(0)); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }

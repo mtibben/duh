@@ -1,12 +1,17 @@
 # Duh
 
-A `du`-like tool that gathers file and directory size statistics and plots to a histogram in realtime.
+A `du`-like tool that shows the size of files and directories in a live terminal histogram. Bars compare items at the top level, and the total includes files in subdirectories.
 
-Install with `go install github.com/mtibben/duh`
+## Install
 
-Run with `duh`
+```sh
+go install github.com/mtibben/duh@latest
+```
+
+Run `duh` to scan the current directory, or pass a path such as `duh ~/Downloads`.
 
 ## Example
+
 ```
 $ duh ~
                  ####     6.3G   Dropbox
@@ -19,7 +24,17 @@ $ duh ~
                TOTAL:   137.7G   (827784 files)
 ```
 
-## TODO:
+## Development
+
+Use Go 1.27.4 or newer and [golangci-lint](https://golangci-lint.run/docs/welcome/install/) v2.15.0.
+
+```sh
+go test ./...
+golangci-lint run
+```
+
+## TODO
+
  - interactive expandable tree
  - colour
  - globbing
