@@ -21,6 +21,7 @@ type diskEntry struct {
 	name     string
 	size     int64
 	dir      bool
+	partial  bool
 	children []*diskEntry
 }
 
@@ -37,7 +38,7 @@ func (e *diskEntry) totalAndSort() {
 	})
 }
 
-func scanTree(root string) (*diskEntry, int, error) {
+func scanTree(root string, skip func(string, error)) (*diskEntry, int, error) {
 	tree := &diskEntry{name: root, dir: true}
 	directories := map[string]*diskEntry{root: tree}
 	files := 0
@@ -54,6 +55,11 @@ func scanTree(root string) (*diskEntry, int, error) {
 			files++
 		}
 		return nil
+	}, func(path string, err error) {
+		if dir := directories[path]; dir != nil {
+			dir.partial = true
+		}
+		skip(path, err)
 	})
 	if err != nil {
 		return nil, 0, err
@@ -174,9 +180,12 @@ func (m *browserModel) View() tea.View {
 			marker, name = "▸", name+"/"
 			if m.expanded[row.entry] {
 				marker = "▾"
-				if len(row.entry.children) == 0 {
+				if len(row.entry.children) == 0 && !row.entry.partial {
 					name += " (empty)"
 				}
+			}
+			if row.entry.partial {
+				name += " (incomplete)"
 			}
 		}
 		size := bytefmt.ByteSize(uint64(row.entry.size))
@@ -206,7 +215,7 @@ func browse(root string) error {
 		return fmt.Errorf("interactive mode requires a terminal")
 	}
 	fmt.Fprintf(os.Stderr, "Scanning %s…\n", terminalLabel(root))
-	tree, files, err := scanTree(root)
+	tree, files, err := scanTree(root, reportSkipped)
 	if err != nil {
 		return err
 	}

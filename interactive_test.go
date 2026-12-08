@@ -27,7 +27,9 @@ func TestScanTree(t *testing.T) {
 		}
 	}
 
-	tree, files, err := scanTree(root)
+	tree, files, err := scanTree(root, func(path string, err error) {
+		t.Errorf("unexpected skip of %q: %v", path, err)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

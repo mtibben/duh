@@ -7,7 +7,6 @@ require (
 	code.cloudfoundry.org/bytefmt v0.0.0-20231017140541-3b893ed0421b
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
-	github.com/karrick/godirwalk v1.17.0
 	github.com/wayneashleyberry/terminal-dimensions v1.1.0
 )
 

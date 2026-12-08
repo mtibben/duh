@@ -9,6 +9,7 @@ go install github.com/mtibben/duh@latest
 ```
 
 Run `duh` to scan the current directory, or pass a path such as `duh ~/Downloads`.
+If a file or subdirectory can’t be scanned, `duh` reports it on stderr and continues. Totals reflect the entries it could scan.
 
 Run `duh -i ~/Downloads` to browse the histogram after the scan finishes. Use ↑ and ↓ to select a row, Enter to expand or collapse a directory, ← to collapse or move to its parent, and `q` to quit.
 

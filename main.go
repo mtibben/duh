@@ -14,12 +14,13 @@ import (
 	"time"
 
 	"code.cloudfoundry.org/bytefmt"
-	"github.com/karrick/godirwalk"
+	"github.com/charmbracelet/x/term"
 	terminal "github.com/wayneashleyberry/terminal-dimensions"
 )
 
 const (
 	ansiClearLine = "\033[2K"
+	ansiClearDown = "\033[J"
 	ansiCursorUp  = "\033[%dA"
 	barWidth      = 20
 )
@@ -85,25 +86,33 @@ func (h *histogram) addFile(root, path string, size int64) error {
 	return nil
 }
 
-func walkEntries(root string, visit func(path string, dir bool, size int64) error) error {
-	err := godirwalk.Walk(root, &godirwalk.Options{
-		Unsorted: true,
-		Callback: func(path string, de *godirwalk.Dirent) error {
-			if de.IsDir() {
-				return visit(path, true, 0)
-			}
-			if !de.ModeType().IsRegular() {
-				return nil
-			}
-			info, err := os.Lstat(path)
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil // The file disappeared after the directory was read.
-			}
-			if err != nil {
+func walkEntries(root string, visit func(path string, dir bool, size int64) error, skip func(string, error)) error {
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			if path == root {
 				return err
 			}
-			return visit(path, false, info.Size())
-		},
+			skip(path, err)
+			return nil
+		}
+		if entry.IsDir() {
+			return visit(path, true, 0)
+		}
+		if path == root {
+			return errors.New("not a directory")
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			skip(path, err)
+			return nil
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		return visit(path, false, info.Size())
 	})
 	if err != nil {
 		return fmt.Errorf("scan %q: %w", root, err)
@@ -111,8 +120,26 @@ func walkEntries(root string, visit func(path string, dir bool, size int64) erro
 	return nil
 }
 
+func reportSkipped(path string, err error) {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	fmt.Fprintf(os.Stderr, "skipped %q: %s\n", path, terminalLabel(err.Error()))
+}
+
+func sharedOutputTerminal() bool {
+	if !term.IsTerminal(os.Stdout.Fd()) || !term.IsTerminal(os.Stderr.Fd()) {
+		return false
+	}
+	out, outErr := os.Stdout.Stat()
+	stderr, stderrErr := os.Stderr.Stat()
+	return outErr == nil && stderrErr == nil && os.SameFile(out, stderr)
+}
+
 func scan(root string) error {
 	h := histogram{sizes: make(map[string]int64)}
+	sharedTerminal := sharedOutputTerminal()
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -128,6 +155,13 @@ func scan(root string) error {
 		default:
 		}
 		return nil
+	}, func(path string, err error) {
+		// Clear the live rows so the warning stays above the next histogram.
+		if sharedTerminal && h.lines > 0 {
+			fmt.Printf(ansiCursorUp+ansiClearDown, h.lines)
+			h.lines = 0
+		}
+		reportSkipped(path, err)
 	})
 	if err != nil {
 		return err
